@@ -235,7 +235,7 @@ function Scanner() {
                         "—"
                       )}
                     </td>
-                    <td className="sticky right-0 z-[1] bg-bg px-3 py-2.5 text-right">
+                    <td className="sticky right-0 z-[1] bg-bg px-3 py-2.5 text-right" onClick={(e) => e.stopPropagation()}>
                       {taken.has(r.symbol) ? (
                         <Link href="/backtest?tab=md" className="whitespace-nowrap rounded border border-line px-2 py-1 text-[11px] text-muted hover:text-text">✓ Taken</Link>
                       ) : (

@@ -23,6 +23,8 @@ services:
     build:
       context: ../..
       dockerfile: Dockerfile
+      args:
+        NEWS_MODEL: "1"  # vnicornAI reads the news tone with FinBERT on this server (needs ~1 GB of the 12 GB)
     restart: unless-stopped
     env_file: .env
     environment:

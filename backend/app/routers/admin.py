@@ -1,7 +1,7 @@
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -137,3 +137,54 @@ def patch_settings(body: SettingsPatch, _: User = Depends(admin_user), db: Sessi
         app_settings.put(db, "news_level", body.news_level)
         ideas_service.purge_news(db, app_settings.NEWS_LEVELS[body.news_level]["keep_days"])
     return _settings_out(db)
+
+
+class RulesPatch(BaseModel):
+    manage: bool | None = None
+    market_filter: bool | None = None
+    earnings_days: int | None = Field(None, ge=0, le=30)
+    min_stop_atr: float | None = Field(None, ge=0, le=4)
+    ai_min_prob: float | None = Field(None, ge=0, le=0.8)
+    news: bool | None = None
+
+
+def _rules_out(db: Session) -> dict:
+    from engine.ideas import RULES_DEFAULT
+
+    from .. import ideas_service, news_tone_service
+
+    return {"rules": ideas_service.rules(db), "defaults": RULES_DEFAULT, "gate": ideas_service.last_gate,
+            "news_reader": news_tone_service.reader_used or news_tone_service.expected_reader()}
+
+
+@router.get("/ideas-rules")
+def get_rules(_: User = Depends(admin_user), db: Session = Depends(get_db)):
+    """The trade-idea quality rules in force (trade management, filters, vnicornAI minimum, news)."""
+    return _rules_out(db)
+
+
+@router.put("/ideas-rules")
+def put_rules(body: RulesPatch, _: User = Depends(admin_user), db: Session = Depends(get_db)):
+    from .. import app_settings, ideas_service
+
+    new = {**ideas_service.rules(db), **body.model_dump(exclude_none=True)}
+    app_settings.put(db, "ideas_rules", new)
+    return _rules_out(db)
+
+
+@router.post("/ideas-lab")
+def run_lab(_: User = Depends(admin_user), db: Session = Depends(get_db)):
+    """Replay the idea rules on the last two years of real prices, in the background (can take a while)."""
+    from .. import ideas_lab_service, ideas_service, regen_status
+
+    if regen_status.running_here():
+        raise HTTPException(409, "Signals are being regenerated. Run the lab when that finishes.")
+    ideas_lab_service.start(ideas_service.rules(db))
+    return ideas_lab_service.status()
+
+
+@router.get("/ideas-lab")
+def lab_status(_: User = Depends(admin_user)):
+    from .. import ideas_lab_service
+
+    return ideas_lab_service.status()

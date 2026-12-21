@@ -101,7 +101,7 @@ def ideas(view: Literal["open", "closed", "all"] = "open", user: User = Depends(
     ai_of = {a.idea_id: {"prob": a.prob, "ev": a.ev, "stop": a.stop, "trim": a.trim, "target": a.target, "rr": a.rr, "pick": a.pick}
              for a in db.scalars(select(AIPick).where(AIPick.idea_id.in_([r.id for r in rows]))).all()} if rows and lim["ai_picks"] else {}
     open_rows = [r for r in allrows if r.status in OPEN and (r.status == "WAIT" or (_rr(r) or 0) >= MIN_RR_SIGNALS)]
-    done = [r for r in allrows if r.status in ("TARGET", "STOPPED") or (r.status not in OPEN and r.r_multiple is not None)]
+    done = [r for r in allrows if r.status in ("TARGET", "STOPPED", "BREAKEVEN") or (r.status not in OPEN and r.r_multiple is not None)]
     entered_open = [r for r in open_rows if r.pnl_pct is not None]
     wins = [r for r in done if (r.r_multiple or 0) > 0]
     # big moves after the close / before the open: flag ideas whose plan no longer holds, and high-impact events
@@ -113,6 +113,25 @@ def ideas(view: Literal["open", "closed", "all"] = "open", user: User = Depends(
     ext, events = market_events(open_syms)
     gap_of = {r.id: idea_gap({"side": r.side, "entry": r.entry, "stop": r.stop, "status": r.status}, ext.get(r.symbol))
               for r in rows if r.status in OPEN}
+    from .. import news_tone_service
+    from ..ideas_service import rules as idea_rules
+
+    protect = bool(idea_rules(db)["manage"])
+    try:
+        tones = news_tone_service.symbol_tones(db, open_syms, days=5) if open_syms else {}
+    except Exception:
+        tones = {}
+
+    def news_of(r) -> dict | None:
+        """vnicornAI's strongest recent news tone for an open idea; `against` when strong news since publication
+        contradicts the idea's side."""
+        t = tones.get(r.symbol)
+        if not t or r.status not in OPEN:
+            return None
+        sign = 1 if r.side != "short" else -1
+        against = abs(t["score"]) >= 2 and t["score"] * sign < 0 and t["date"] >= r.batch_date.isoformat()
+        return {**t, "against": against}
+
     return {
         "events": events,
         "market_gap": market_gap(ext),
@@ -122,8 +141,9 @@ def ideas(view: Literal["open", "closed", "all"] = "open", user: User = Depends(
                    **dict(zip(("sector", "industry"), classify(r.symbol))), "gap": gap_of.get(r.id),
                    "region": region_of(r.symbol), "currency": currency_of(r.symbol),
                    "rr_now": _rr(r) if r.status in OPEN else None,
-                   "timing": timing({"side": r.side, "entry": r.entry, "stop": r.stop, "target": r.target, "rr": r.rr}, r.current, r.status,
-                                    (date.today() - r.batch_date).days) if r.status in OPEN else None,
+                   "timing": timing({"side": r.side, "entry": r.entry, "stop": r.stop, "target": r.target, "rr": r.rr, "protected": protect},
+                                    r.current, r.status, (date.today() - r.batch_date).days) if r.status in OPEN else None,
+                   "news": news_of(r),
                    "earnings_in": market_data.earnings_in_days(r.symbol) if r.status in OPEN else None} for r in rows],
         "summary": {
             "open": len(open_rows),
@@ -132,7 +152,10 @@ def ideas(view: Literal["open", "closed", "all"] = "open", user: User = Depends(
             "closed": len(done),
             "win_rate": round(len(wins) / len(done) * 100, 1) if done else None,
             "avg_r": round(sum(r.r_multiple or 0 for r in done) / len(done), 2) if done else None,
-            "by_timeframe": {tf: sum(1 for r in open_rows if r.timeframe == tf) for tf in ("SWING", "TRADE", "INVEST", "SHORT", "AI")},
+            "by_timeframe": {tf: sum(1 for r in open_rows if r.timeframe == tf) for tf in ("SWING", "TRADE", "INVEST", "SHORT", "NEWS", "AI")},
+            "by_setup": {tf: {"closed": len(v), "win_rate": round(100 * sum((x.r_multiple or 0) > 0 for x in v) / len(v), 1),
+                              "avg_r": round(sum(x.r_multiple or 0 for x in v) / len(v), 2)}
+                         for tf in ("SWING", "TRADE", "INVEST", "SHORT", "NEWS", "AI") if (v := [x for x in done if x.timeframe == tf])},
             # vnicornAI vs. the rules: closed results of each, so the comparison is public
             "ai_closed": len([r for r in done if r.timeframe == "AI"]),
             "ai_avg_r": round(sum(r.r_multiple or 0 for r in done if r.timeframe == "AI") / max(1, len([r for r in done if r.timeframe == "AI"])), 2) if any(r.timeframe == "AI" for r in done) else None,
@@ -191,6 +214,10 @@ def regenerate(_: User = Depends(admin_user)):
 
     if not _data_ready():
         raise HTTPException(409, "Market data is still loading after a restart. Try again in a few minutes.")
+    from .. import ideas_lab_service
+
+    if ideas_lab_service.running():
+        raise HTTPException(409, "The Ideas lab is running. Regenerate when it finishes.")
     if not regen_status.running_here():
         regen_status.start()
         threading.Thread(target=_regenerate_job, name="ideas-regenerate", daemon=True).start()
@@ -234,9 +261,13 @@ def feed(
         if r.kind == "letter" and r.body and not lim["weekly_letter"]:
             return json.dumps({"locked": True, "paragraphs": json.loads(r.body).get("paragraphs", [])[:1]})
         return r.body
+    from ..models import NewsTone
+
+    news_keys = [r.key for r in rows if r.kind == "news" and r.symbol]
+    tone = dict(db.execute(select(NewsTone.key, NewsTone.score).where(NewsTone.key.in_(news_keys))).all()) if news_keys else {}
     return [
         {"id": r.id, "kind": r.kind, "symbol": r.symbol, "severity": r.severity, "title": r.title, "body": body(r), "url": r.url,
-         "created_at": r.created_at.isoformat()}
+         "created_at": r.created_at.isoformat(), "tone": tone.get(r.key)}
         for r in rows
     ]
 

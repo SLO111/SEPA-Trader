@@ -19,27 +19,28 @@ const timingRank = (i: { timing?: { tone: keyof typeof TIMING_RANK } | null }) =
 const SORTABLE: Record<string, "ai" | "rr" | "status"> = { "R/R": "rr", vnicornAI: "ai", Status: "status" };
 
 type Idea = {
-  id: number; date: string; symbol: string; sector?: string; industry?: string; timeframe: "SWING" | "TRADE" | "INVEST" | "SHORT" | "AI"; side: "long" | "short";
+  id: number; date: string; symbol: string; sector?: string; industry?: string; timeframe: "SWING" | "TRADE" | "INVEST" | "SHORT" | "NEWS" | "AI"; side: "long" | "short";
   entry: number; stop: number; trim: number | null; target: number; rr: number; weight: number; score: number; reason: string; taken?: boolean; earnings_in?: number | null; rr_now?: number | null; timing?: { label: string; tone: "up" | "down" | "warn" | "muted" } | null; region?: "US" | "EU" | "ASIA"; currency?: string; gap?: { price: number; change_pct: number; session: string; text: string } | null; ai?: { prob: number; ev: number; stop: number; trim: number | null; target: number; rr: number; pick: boolean } | null; stage?: { stage: number; name: string; weeks: number } | null; structure?: { text: string; side: "bull" | "bear" | null; step: number; defence: number | null } | null;
-  status: "WAIT" | "BUY" | "TRIM" | "TARGET" | "STOPPED" | "CANCEL"; current: number | null; pnl_pct: number | null; r_multiple: number | null; closed_at: string | null;
+  news?: { score: number; title: string; date: string; against: boolean } | null;
+  status: "WAIT" | "BUY" | "TRIM" | "TARGET" | "STOPPED" | "BREAKEVEN" | "CANCEL"; current: number | null; pnl_pct: number | null; r_multiple: number | null; closed_at: string | null;
 };
 type MarketEvent = { kind: "earnings" | "fed" | "move" | "market"; symbol: string | null; when: string; text: string };
 type Resp = {
   events?: MarketEvent[];
   updated: string | null; ideas: Idea[];
-  summary: { open: number; active: number; unrealized_pct: number | null; closed: number; win_rate: number | null; avg_r: number | null; by_timeframe: Record<string, number>; ai_closed?: number; ai_avg_r?: number | null; rules_avg_r?: number | null };
+  summary: { open: number; active: number; unrealized_pct: number | null; closed: number; win_rate: number | null; avg_r: number | null; by_timeframe: Record<string, number>; by_setup?: Record<string, { closed: number; win_rate: number; avg_r: number }>; ai_closed?: number; ai_avg_r?: number | null; rules_avg_r?: number | null };
 };
 
-type Filter = "ALL" | "AIPICKS" | "SWING" | "TRADE" | "INVEST" | "SHORT" | "AI";
+type Filter = "ALL" | "AIPICKS" | "SWING" | "TRADE" | "INVEST" | "SHORT" | "NEWS" | "AI";
 const match = (i: Idea, f: Filter) => f === "ALL" || (f === "AIPICKS" ? !!i.ai?.pick : i.timeframe === f);
 
 const TF_STYLE: Record<string, string> = {
-  SWING: "bg-blue-600/80 text-white", TRADE: "bg-violet-600/80 text-white", INVEST: "bg-teal-500/80 text-white", SHORT: "bg-red-600/80 text-white",
+  SWING: "bg-blue-600/80 text-white", TRADE: "bg-violet-600/80 text-white", INVEST: "bg-teal-500/80 text-white", SHORT: "bg-red-600/80 text-white", NEWS: "bg-amber-500/90 text-black",
   AI: "bg-gradient-to-r from-violet-500 to-cyan-500 text-white",
 };
 const STATUS: Record<string, [string, string]> = {
   WAIT: ["WAIT", "bg-slate-500/30 text-slate-200"], BUY: ["BUY", "bg-up/80 text-white"], TRIM: ["TRIM", "bg-amber-500/80 text-black"],
-  TARGET: ["TARGET ✓", "bg-emerald-600 text-white"], STOPPED: ["STOPPED", "bg-down/80 text-white"], CANCEL: ["CNCL", "bg-red-900/70 text-red-200"],
+  TARGET: ["TARGET ✓", "bg-emerald-600 text-white"], STOPPED: ["STOPPED", "bg-down/80 text-white"], BREAKEVEN: ["B/E", "bg-sky-600/80 text-white"], CANCEL: ["CNCL", "bg-red-900/70 text-red-200"],
 };
 
 function RangeBar({ i }: { i: Idea }) {
@@ -63,7 +64,7 @@ function Ideas() {
   const [data, setData] = useState<Resp | null>(null);
   const [locked, setLocked] = useState("");
   const [open, setOpen] = useState<number | null>(null);
-  const [tf, setTf] = useState<"ALL" | "AIPICKS" | "SWING" | "TRADE" | "INVEST" | "SHORT" | "AI">("ALL");
+  const [tf, setTf] = useState<Filter>("ALL");
   const [sector, setSector] = useState("");
   const [region, setRegion, regions] = useRegion();
   // default: vnicornAI's expected value (best first); the R/R, vnicornAI and Status headers sort manually
@@ -96,7 +97,7 @@ function Ideas() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
 
-  const STATUS_ORDER: Record<string, number> = { BUY: 0, TRIM: 1, WAIT: 2, TARGET: 3, STOPPED: 4, CANCEL: 5 };
+  const STATUS_ORDER: Record<string, number> = { BUY: 0, TRIM: 1, WAIT: 2, TARGET: 3, BREAKEVEN: 4, STOPPED: 5, CANCEL: 6 };
   const rrOf = (i: Idea) => (i.rr_now ?? i.rr ?? 0);
   const listed = (data?.ideas ?? [])
     .filter((i) => match(i, tf) && (!sector || i.sector === sector) && (i.region ?? "US") === region)
@@ -166,7 +167,7 @@ function Ideas() {
               ))}
             </div>
             <div className="flex flex-wrap gap-1 border-b border-line px-2 py-1.5">
-              {(["ALL", "AIPICKS", "SWING", "TRADE", "INVEST", "SHORT"] as const).map((t) => {
+              {(["ALL", "AIPICKS", "SWING", "TRADE", "INVEST", "SHORT", "NEWS"] as const).map((t) => {
                 const n = data?.ideas.filter((i) => match(i, t)).length;
                 if (t === "AIPICKS" && user && !user.limits.ai_picks)
                   return <Link key={t} href="/billing" className="rounded-full px-3 py-0.5 text-xs text-muted/70 hover:text-amber-300">🔒 ✦ vnicornAI picks</Link>;
@@ -285,6 +286,11 @@ function Ideas() {
                             <span className={`rounded px-1.5 py-1 text-[11px] font-semibold ${STATUS[i.status][1]}`}>{STATUS[i.status][0]}</span>
                             {i.r_multiple !== null && i.status !== "WAIT" && <span className={`tabular ml-1.5 text-xs ${tone(i.r_multiple)}`}>{i.r_multiple > 0 ? "+" : ""}{i.r_multiple}R</span>}
                             {i.timing && <div className={`mt-1 text-[10px] ${TIMING_TONE[i.timing.tone]}`}>{i.timing.label}</div>}
+                            {i.news?.against && (
+                              <div className="mt-1 max-w-[180px] truncate text-[10px] font-semibold text-down" title={`vnicornAI news tone ${i.news.score > 0 ? "+" : ""}${i.news.score}: ${i.news.title}`}>
+                                ⚠ News against ({i.news.score > 0 ? "+" : ""}{i.news.score})
+                              </div>
+                            )}
                           </td>
                           <td className="sticky right-0 z-[1] bg-panel px-2 py-2 text-right" onClick={(e) => e.stopPropagation()}>
                             {["WAIT", "BUY", "TRIM"].includes(i.status) &&
@@ -309,6 +315,13 @@ function Ideas() {
                               <b className="text-text">Why:</b> {i.reason} {i.side === "short" ? "Short" : "Buy"} near ${fmt(i.entry)}, stop ${fmt(i.stop)}
                               {i.trim ? `, trim part at $${fmt(i.trim)}` : ""}, target ${fmt(i.target)}. Suggested weight {i.weight}% risks about 1% of the account at the stop.
                               {i.closed_at && ` Closed ${i.closed_at}.`}
+                              {i.status === "BREAKEVEN" && " Half was sold at the trim; the rest closed at the entry after the stop moved to break-even."}
+                              {i.news && (
+                                <div className={`mt-2 ${i.news.against ? "text-down" : ""}`}>
+                                  <b className="text-text">News (vnicornAI tone {i.news.score > 0 ? "+" : ""}{i.news.score}):</b> {i.news.title}
+                                  {i.news.against && " — strong news against this idea since it was published: reconsider or tighten the stop."}
+                                </div>
+                              )}
                               {i.ai && i.timeframe !== "AI" && (
                                 <div className="mt-2">
                                   <b className="text-text">vnicornAI plan:</b> {Math.round(i.ai.prob * 100)}% estimated chance to reach the target first (EV {i.ai.ev > 0 ? "+" : ""}
@@ -346,7 +359,7 @@ function Ideas() {
                 <div className={`tabular text-3xl font-semibold ${tone(s?.unrealized_pct)}`}>{pct(s?.unrealized_pct, 1)}</div>
                 <div className="text-xs text-muted">{s?.active ?? 0} active · {s?.open ?? 0} open</div>
               </div>
-              <div className="mt-3 grid grid-cols-5 gap-1 text-center text-[11px]">
+              <div className="mt-3 grid grid-cols-3 gap-1 text-center text-[11px]">
                 {Object.entries(s?.by_timeframe ?? {}).map(([tf, n]) => (
                   <div key={tf} className="rounded bg-panel-2/60 py-1.5">
                     <div className="text-muted">{tf}</div>
@@ -361,7 +374,17 @@ function Ideas() {
               <div className="flex justify-between py-1 text-sm"><span className="text-muted">Closed ideas</span><span className="tabular">{s?.closed ?? 0}</span></div>
               <div className="flex justify-between py-1 text-sm"><span className="text-muted">Win rate</span><span className="tabular">{s?.win_rate !== null && s?.win_rate !== undefined ? `${s.win_rate}%` : "—"}</span></div>
               <div className="flex justify-between py-1 text-sm"><span className="text-muted">Average result</span><span className={`tabular ${tone(s?.avg_r)}`}>{s?.avg_r !== null && s?.avg_r !== undefined ? `${s.avg_r > 0 ? "+" : ""}${s.avg_r}R` : "—"}</span></div>
-              <p className="mt-2 text-[11px] text-muted">Every idea is tracked from its publication: WAIT until the entry triggers, then TRIM at the first target, TARGET or STOPPED. Ideas that never trigger are cancelled after 10 days.</p>
+              {s?.by_setup && Object.keys(s.by_setup).length > 0 && (
+                <div className="mt-2 border-t border-line pt-2 text-xs">
+                  {Object.entries(s.by_setup).map(([k, v]) => (
+                    <div key={k} className="flex justify-between py-0.5">
+                      <span className="text-muted">{k} <span className="opacity-70">({v.closed})</span></span>
+                      <span className="tabular">{v.win_rate}% · <span className={tone(v.avg_r)}>{v.avg_r > 0 ? "+" : ""}{v.avg_r}R</span></span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <p className="mt-2 text-[11px] text-muted">Every idea is tracked from its publication: WAIT until the entry triggers, then TRIM at the first target (half is sold and the stop moves to the entry), TARGET, B/E (rest closed at the entry) or STOPPED. Ideas that never trigger are cancelled after 10 days.</p>
             </section>
             <p className="text-[11px] text-muted">Ideas are generated automatically by rules, not by a person. For educational purposes only. Not financial advice.</p>
           </aside>

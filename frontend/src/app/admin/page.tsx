@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import AppShell from "@/components/AppShell";
 import ServerStatus from "@/components/admin/ServerStatus";
+import IdeasLab from "@/components/admin/IdeasLab";
 import { api, clearApiCache, patch, post } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { User } from "@/lib/types";
@@ -180,6 +181,7 @@ function AdminPanel() {
         <h1 className="mb-6 text-xl font-semibold">Admin panel</h1>
         <ServerStatus />
         <RegenerateSignals />
+        <IdeasLab />
         <NewsSetting />
         <div className="mb-8 grid grid-cols-2 gap-3 md:grid-cols-4">
           {tiles.map((t) => (

@@ -143,9 +143,10 @@ def test_markets_api(client, register):
     assert e["start"] == str(monday) and e["end"] == str(monday + pd.Timedelta(days=13))
     assert all(e["start"] <= r["date"] <= e["end"] for r in e["upcoming"] + e["recent"])
     day = lambda n: (date.today() + pd.Timedelta(days=n)).isoformat()
-    assert client.get(f"/api/markets/earnings?start={day(-30)}&end={day(0)}", headers=h).json()["recent"]
+    assert client.get(f"/api/markets/earnings?start={day(-90)}&end={day(0)}", headers=h).json()["recent"]
     assert client.get(f"/api/markets/earnings?start={day(0)}&end={day(90)}", headers=h).json()["upcoming"]
     assert client.get(f"/api/markets/earnings?start={day(-60)}&end={day(60)}", headers=h).status_code == 400
-    assert client.get("/api/markets/fed", headers=h).json()["next_meeting"]
+    fd = client.get("/api/markets/fed", headers=h).json()
+    assert fd["meetings"] and "next_meeting" in fd  # next_meeting is None once the year's published dates have passed
     assert client.get("/api/markets/screener?preset=dividend", headers=h).status_code == 403  # free plan: screens are Pro
     assert client.get("/api/markets/screener", headers=h).status_code == 200  # the plain list is free

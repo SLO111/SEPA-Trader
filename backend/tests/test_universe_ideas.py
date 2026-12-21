@@ -1003,6 +1003,7 @@ def test_vnicorn_rates_every_region_against_its_own_index(monkeypatch, saved_uni
     bundle["trusted"] = {"long": True, "short": True}
     trained_on = []
     monkeypatch.setattr(vs, "ensure_trained", lambda db, h, b, force=False: trained_on.append(len(h)) or bundle)
+    monkeypatch.setattr(vs, "_move", dict(vs._move))  # the move probabilities set below must not leak into other tests
     monkeypatch.setattr(memory, "free_mb", lambda: 5000)
     asked = []
 
@@ -1018,7 +1019,9 @@ def test_vnicorn_rates_every_region_against_its_own_index(monkeypatch, saved_uni
         db.commit()
         vs.rate_and_create(db, date(2026, 11, 17), rate, spy, [idea], {k: 2 for k in rate}, train_hist=us, bench_of=bench_of)
         assert db.get(AIPick, idea.id) is not None  # a European idea is rated
-        db.delete(idea)
+        for row in db.query(TradeIdea).filter(TradeIdea.symbol.in_(("ZEU1.DE", "ZAS1.T"))).all():  # incl. AI ideas it created
+            db.query(AIPick).filter(AIPick.idea_id == row.id).delete()
+            db.delete(row)
         db.commit()
     assert trained_on == [12]  # learns from the US stocks only
     assert {"EU", "ASIA", "US"} <= set(asked)  # each stock against its own region's index

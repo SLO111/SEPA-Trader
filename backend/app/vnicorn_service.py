@@ -77,7 +77,7 @@ def real_trades(db: Session, hist: dict[str, pd.DataFrame]) -> list[dict]:
     from .models import PaperTrade
 
     out = []
-    for r in db.scalars(select(TradeIdea).where(TradeIdea.status.in_(("TARGET", "STOPPED")), TradeIdea.r_multiple.is_not(None))).all():
+    for r in db.scalars(select(TradeIdea).where(TradeIdea.status.in_(("TARGET", "STOPPED", "BREAKEVEN")), TradeIdea.r_multiple.is_not(None))).all():
         out.append({"symbol": r.symbol, "side": r.side, "entry_date": r.batch_date, "entry": r.entry, "stop": r.stop, "target": r.target,
                     "won": r.r_multiple > 0, "r": r.r_multiple})
     from engine.paper import follow

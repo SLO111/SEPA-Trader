@@ -392,7 +392,10 @@ def earnings_in_days(symbol: str, within: int = 5) -> int | None:
     """Trading days until the next earnings report, when it's within `within` trading days (else None)."""
     import numpy as np
 
-    e = cached("earnings", symbol) or {}
+    try:
+        e = cached("earnings", symbol) or {}
+    except Exception:  # a symbol the data provider doesn't know
+        return None
     nd = e.get("next_date")
     if not nd:
         return None

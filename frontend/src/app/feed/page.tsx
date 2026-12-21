@@ -8,7 +8,7 @@ import DailySummary from "@/components/DailySummary";
 import WeeklyLetter from "@/components/WeeklyLetter";
 import { api } from "@/lib/api";
 
-type Item = { id: number; kind: string; symbol: string | null; severity: "bull" | "bear" | "info"; title: string; body: string; url: string | null; created_at: string };
+type Item = { id: number; kind: string; symbol: string | null; severity: "bull" | "bear" | "info"; title: string; body: string; url: string | null; created_at: string; tone?: number | null };
 
 const KINDS = [
   { id: "all", label: "All" },
@@ -144,6 +144,12 @@ function Feed() {
                     )}
                     <span className="text-muted capitalize">{it.kind === "news" && it.url ? sourceOf(it.url) : KINDS.find((k) => k.id === it.kind)?.label ?? it.kind}</span>
                     {it.kind === "news" && MOVING.test(it.title) && <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-semibold text-amber-300">Market-moving</span>}
+                    {it.kind === "news" && it.tone !== null && it.tone !== undefined && it.tone !== 0 && (
+                      <span title="vnicornAI's reading of this news for the company: -3 very negative … +3 very positive"
+                        className={`rounded px-1.5 py-0.5 font-semibold ${it.tone > 0 ? "bg-up/15 text-up" : "bg-down/15 text-down"}`}>
+                        vnicornAI tone {it.tone > 0 ? "+" : ""}{it.tone}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>

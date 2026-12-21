@@ -73,7 +73,53 @@ def industry_map(symbols: list[str]) -> dict[str, str]:
     return {s: classify(s)[1] for s in symbols}
 
 
-def _intl_ideas(kept: set[str]) -> list:
+def rules(db: Session) -> dict:
+    """The idea rules in force: the defaults (engine.ideas.RULES_DEFAULT) with the admin's changes."""
+    from engine.ideas import RULES_DEFAULT
+
+    from . import app_settings
+
+    saved = app_settings.get(db, "ideas_rules") or {}
+    return {k: saved.get(k, v) for k, v in RULES_DEFAULT.items()}
+
+
+def _market(region: str = "US") -> dict[str, bool]:
+    """Which sides the region's index allows today (engine.ideas.market_ok)."""
+    from engine.data.intl import BENCHMARKS
+    from engine.ideas import market_ok
+
+    try:
+        bench = market_data.stored_history(BENCHMARKS.get(region, "SPY"))
+    except Exception:
+        try:
+            bench = market_data.history(BENCHMARKS.get(region, "SPY"))
+        except Exception:
+            bench = None
+    return market_ok(bench)
+
+
+def _context(db: Session | None, symbols: list[str], r: dict) -> dict[str, dict]:
+    """Per symbol: trading days to the next report (only when within the rule's window) and vnicornAI's news tone."""
+    out: dict[str, dict] = {s: {} for s in symbols}
+    if r.get("earnings_days"):
+        for s in symbols:
+            try:
+                out[s]["earnings_in"] = market_data.earnings_in_days(s, within=int(r["earnings_days"]))
+            except Exception:
+                pass
+    if r.get("news") and db is not None:
+        from . import news_tone_service
+
+        try:
+            for s, t in news_tone_service.symbol_tones(db, symbols).items():
+                if s in out:
+                    out[s]["tone"] = t
+        except Exception:
+            log.exception("News tone lookup failed")
+    return out
+
+
+def _intl_ideas(kept: set[str], db: Session | None = None, r: dict | None = None) -> list:
     """Ideas for the European / Asian stocks (when configured): the same rules, with RS and scores from each region's own
     scan. Their sessions closed hours before the US close, so the latest bars are complete."""
     from engine.data.intl import enabled_regions
@@ -85,7 +131,8 @@ def _intl_ideas(kept: set[str]) -> list:
             if not hist:
                 continue
             scan = _scan([s for s, df in hist.items() if len(df) >= 260], region)
-            found = generate(hist, scan, max_long=None, max_short=None, industry_of=industry_map(list(hist)))
+            found = generate(hist, scan, max_long=None, max_short=None, industry_of=industry_map(list(hist)), rules=r,
+                             market=_market(region) if r else None, context=_context(db, list(hist), r) if r else None)
             out += [i for i in found if i.symbol not in kept]
         except Exception:
             log.exception("Ideas for %s failed", region)
@@ -129,9 +176,11 @@ def run_ideas(db: Session, force: bool = False) -> list[TradeIdea]:
             db.query(AIPick).filter(AIPick.idea_id.in_(drop)).delete(synchronize_session=False)
             db.query(TradeIdea).filter(TradeIdea.id.in_(drop)).delete(synchronize_session="fetch")
         db.commit()
+    r = rules(db)
     scan = _scan([s for s, df in hist.items() if len(df) >= 260])  # the stocks long enough for the idea rules
-    ideas = generate(hist, scan, max_long=None, max_short=None, industry_of=industry_map(list(hist)))  # every opportunity
-    ideas += _intl_ideas(kept)  # Europe / Asia, each scored within its own region
+    ideas = generate(hist, scan, max_long=None, max_short=None, industry_of=industry_map(list(hist)),  # every opportunity
+                     rules=r, market=_market("US"), context=_context(db, list(hist), r))
+    ideas += _intl_ideas(kept, db, r)  # Europe / Asia, each scored within its own region
     ideas = [i for i in ideas if i.symbol not in kept]
     rows = []
     for i in ideas:
@@ -147,6 +196,9 @@ def run_ideas(db: Session, force: bool = False) -> list[TradeIdea]:
 
         vnicorn_service.last_error = f"rating: {type(e).__name__}: {str(e)[:120]}"
         db.rollback()
+    rows = _ai_gate(db, rows, r)
+    kept_keys = {(x.symbol, x.timeframe) for x in rows}
+    ideas = [i for i in ideas if (i.symbol, i.timeframe) in kept_keys]
     add_feed(db, feedmod.idea_items([i.to_dict() for i in ideas], day.isoformat()))
     log.info("Generated %d ideas for %s", len(rows), day)
     try:
@@ -154,6 +206,36 @@ def run_ideas(db: Session, force: bool = False) -> list[TradeIdea]:
     except Exception:
         log.exception("Daily summary failed")
     return rows
+
+
+last_gate: dict = {}  # what the vnicornAI gate removed in the last batch (shown in Admin)
+
+
+def _ai_gate(db: Session, rows: list[TradeIdea], r: dict) -> list[TradeIdea]:
+    """Drop the rules ideas vnicornAI gives less than `ai_min_prob` chance, but only on a side where the model beats
+    the baseline on data it never saw (an untrusted model would filter with a losing hand). vnicornAI's own ideas stay."""
+    global last_gate
+    from .models import AIPick
+    from . import vnicorn_service
+
+    minp = float(r.get("ai_min_prob") or 0)
+    bundle = vnicorn_service.load(db) if minp else None
+    trusted = (bundle or {}).get("trusted") or {}
+    if not minp or not any(trusted.values()):
+        last_gate = {"active": False, "dropped": 0}
+        return rows
+    ids = [x.id for x in rows if x.id is not None]
+    prob = {p.idea_id: p.prob for p in db.query(AIPick).filter(AIPick.idea_id.in_(ids)).all()} if ids else {}
+    drop = [x for x in rows if x.timeframe != "AI" and trusted.get(x.side) and x.id in prob and prob[x.id] < minp]
+    if drop:
+        db.query(AIPick).filter(AIPick.idea_id.in_([x.id for x in drop])).delete(synchronize_session=False)
+        for x in drop:
+            db.delete(x)
+        db.commit()
+    last_gate = {"active": True, "dropped": len(drop), "min_prob": minp, "sides": [k for k, v in trusted.items() if v]}
+    log.info("vnicornAI gate: dropped %d ideas under %.0f%%", len(drop), minp * 100)
+    gone = {x.id for x in drop}
+    return [x for x in rows if x.id not in gone]
 
 
 def _vnicorn(db: Session, day: date, hist: dict[str, pd.DataFrame], rows: list[TradeIdea]) -> list[TradeIdea]:
@@ -255,13 +337,15 @@ def send_digests(db: Session, day: date, item: dict, by_symbol: dict[str, dict])
 
 def refresh_statuses(db: Session) -> int:
     rows = db.scalars(select(TradeIdea).where(TradeIdea.status.in_(["WAIT", "BUY", "TRIM"]))).all()
+    manage = bool(rules(db)["manage"])
     n = 0
     for r in rows:
         try:
             df = market_data.history(r.symbol)
         except Exception:
             continue
-        st = update_status({"entry": r.entry, "stop": r.stop, "trim": r.trim, "target": r.target, "side": r.side}, df, pd.Timestamp(r.batch_date))
+        st = update_status({"entry": r.entry, "stop": r.stop, "trim": r.trim, "target": r.target, "side": r.side}, df,
+                           pd.Timestamp(r.batch_date), manage=manage)
         r.status, r.current, r.pnl_pct, r.r_multiple = st["status"], st["current"], st["pnl_pct"], st["r_multiple"]
         r.closed_at = pd.Timestamp(st["closed_at"]).date() if st["closed_at"] else None
         n += 1
@@ -401,6 +485,13 @@ def refresh_news(db: Session, fh=None, fetch=None) -> int:
     for i in range(0, len(keys), 500):
         have |= set(db.scalars(select(FeedItem.key).where(FeedItem.key.in_(keys[i:i + 500]))).all())
     items = news.to_feed_items(raw, set(syms), _name_index(syms), skip_keys=have, limit=cfg["per_pass"])
+    try:  # vnicornAI reads the tone of each company headline (and colours the strong ones)
+        from . import news_tone_service
+
+        news_tone_service.tone_items(db, items)
+    except Exception:
+        log.exception("News tone failed")
+        db.rollback()
     return add_feed(db, items)
 
 
@@ -583,7 +674,7 @@ def publish_weekly_letter(db: Session, today: date | None = None, force: bool = 
     earnings.sort(key=lambda e: e["date"])
     week_start = today - pd.Timedelta(days=today.weekday())
     closed = db.scalars(select(TradeIdea).where(TradeIdea.closed_at >= week_start, TradeIdea.r_multiple.is_not(None),
-                                                TradeIdea.status.in_(("TARGET", "STOPPED")))).all()
+                                                TradeIdea.status.in_(("TARGET", "STOPPED", "BREAKEVEN")))).all()
     rs = [r.r_multiple for r in closed]
     record = {"closed": len(rs), "win_rate": round(100 * sum(r > 0 for r in rs) / len(rs)) if rs else None, "total_r": round(sum(rs), 1)}
     item = weekly_letter(week, indices, ex, groups, leaders, warnings, earnings, record)

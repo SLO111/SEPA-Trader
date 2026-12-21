@@ -21,7 +21,7 @@ from ..security import current_user
 
 router = APIRouter(prefix="/api", tags=["community"])
 
-DONE = ("TARGET", "STOPPED")
+DONE = ("TARGET", "STOPPED", "BREAKEVEN")
 
 
 # ------------------------------------------------------------------ public track record

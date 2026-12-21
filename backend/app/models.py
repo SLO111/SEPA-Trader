@@ -523,3 +523,17 @@ class AppSetting(Base):
 
     key: Mapped[str] = mapped_column(String(40), primary_key=True)
     value: Mapped[str] = mapped_column(Text, default="null")
+
+
+class NewsTone(Base):
+    """vnicornAI's reading of a news headline about a company: -3 (very negative) .. +3 (very positive).
+    Kept apart from the feed item (same key) and longer than the news itself, so vnicornAI can learn from it later."""
+
+    __tablename__ = "news_tones"
+
+    key: Mapped[str] = mapped_column(String(160), primary_key=True)  # the news feed item's key
+    symbol: Mapped[str] = mapped_column(String(16), index=True)
+    score: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(String(300), default="")
+    reader: Mapped[str] = mapped_column(String(12), default="words")  # finbert | words
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
