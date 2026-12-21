@@ -197,6 +197,7 @@ def run_ideas(db: Session, force: bool = False) -> list[TradeIdea]:
         vnicorn_service.last_error = f"rating: {type(e).__name__}: {str(e)[:120]}"
         db.rollback()
     rows = _ai_gate(db, rows, r)
+    rows = keep_best(db, rows, r)
     kept_keys = {(x.symbol, x.timeframe) for x in rows}
     ideas = [i for i in ideas if (i.symbol, i.timeframe) in kept_keys]
     add_feed(db, feedmod.idea_items([i.to_dict() for i in ideas], day.isoformat()))
@@ -209,6 +210,76 @@ def run_ideas(db: Session, force: bool = False) -> list[TradeIdea]:
 
 
 last_gate: dict = {}  # what the vnicornAI gate removed in the last batch (shown in Admin)
+last_cut: dict = {}  # what the "best N" limit kept and removed in the last batch (shown in Admin)
+
+AGE_PENALTY = 0.03  # per day an idea has waited: a fresh setup beats one that has been waiting a week
+
+
+def _percentiles(vals: dict[int, float]) -> dict[int, float]:
+    """id -> rank percentile (0 = worst, 1 = best) of its value."""
+    order = sorted(vals, key=lambda k: vals[k])
+    n = len(order)
+    return {k: (i + 1) / n for i, k in enumerate(order)} if n else {}
+
+
+def keep_best(db: Session, new_rows: list[TradeIdea], r: dict) -> list[TradeIdea]:
+    """Keep Signals to the best `max_ideas` open ideas. Ideas already entered (BUY / TRIM) are followed to the end and
+    count against the limit; the waiting ones (this batch and earlier ones nobody took) compete for the remaining slots,
+    ranked within their region by the rules score and, on a side where vnicornAI is trusted, its probability too.
+    The rest are removed before anyone acts on them (they never triggered, so the track record is unchanged).
+    Returns the new rows that were kept."""
+    global last_cut
+    from .models import AIPick, PaperTrade
+    from . import vnicorn_service
+    from engine.data.universe import region_of
+
+    cap = int(r.get("max_ideas") or 0)
+    if cap <= 0:
+        last_cut = {"active": False}
+        return new_rows
+    entered = db.query(TradeIdea).filter(TradeIdea.status.in_(("BUY", "TRIM"))).count()
+    slots = max(cap - entered, cap // 3)  # always room for fresh ideas, even while many trades are running
+    waiting = db.query(TradeIdea).filter(TradeIdea.status == "WAIT").all()
+    if len(waiting) <= slots:
+        last_cut = {"active": True, "kept": len(waiting), "removed": 0, "entered": entered, "max": cap}
+        return new_rows
+    taken = {i for (i,) in db.query(PaperTrade.idea_id).filter(PaperTrade.idea_id.isnot(None)).all()}
+    ids = [x.id for x in waiting]
+    prob: dict[int, float] = {}
+    for i in range(0, len(ids), 900):
+        prob.update({p.idea_id: p.prob for p in db.query(AIPick).filter(AIPick.idea_id.in_(ids[i:i + 900])).all()})
+    trusted = (vnicorn_service.load(db) or {}).get("trusted") or {}
+    today = max(x.batch_date for x in waiting)
+    by_region: dict[str, list[TradeIdea]] = {}
+    for x in waiting:
+        by_region.setdefault(region_of(x.symbol), []).append(x)
+    quality: dict[int, float] = {}
+    for group in by_region.values():
+        rule_pct = _percentiles({x.id: x.score + x.rr * 5 for x in group if x.timeframe != "AI"})
+        ai_pct = _percentiles({x.id: prob[x.id] for x in group if x.id in prob})
+        for x in group:
+            use_ai = x.id in ai_pct and (x.timeframe == "AI" or trusted.get(x.side))
+            if x.timeframe == "AI":
+                q = ai_pct.get(x.id, 0.5)
+            elif use_ai:
+                q = 0.5 * rule_pct[x.id] + 0.5 * ai_pct[x.id]
+            else:
+                q = rule_pct[x.id]
+            quality[x.id] = q - AGE_PENALTY * (today - x.batch_date).days
+    pinned = [x for x in waiting if x.id in taken]  # someone follows it: never removed
+    ranked = sorted((x for x in waiting if x.id not in taken), key=lambda x: -quality[x.id])
+    keep = {x.id for x in pinned} | {x.id for x in ranked[: max(0, slots - len(pinned))]}
+    drop = [x.id for x in waiting if x.id not in keep]
+    new_ids = [(x, x.id) for x in new_rows]  # read before the delete: removed rows can't be read after the commit
+    for i in range(0, len(drop), 900):
+        chunk = drop[i:i + 900]
+        db.query(AIPick).filter(AIPick.idea_id.in_(chunk)).delete(synchronize_session=False)
+        db.query(TradeIdea).filter(TradeIdea.id.in_(chunk)).delete(synchronize_session=False)
+    db.commit()
+    last_cut = {"active": True, "kept": len(keep), "removed": len(drop), "entered": entered, "max": cap}
+    log.info("Best-ideas limit: kept %d waiting ideas (+%d running), removed %d", len(keep), entered, len(drop))
+    gone = set(drop)
+    return [x for x, i in new_ids if i not in gone]
 
 
 def _ai_gate(db: Session, rows: list[TradeIdea], r: dict) -> list[TradeIdea]:
@@ -332,6 +403,12 @@ def send_digests(db: Session, day: date, item: dict, by_symbol: dict[str, dict])
             sub.last_sent = day
             n += 1
     db.commit()
+    try:  # have the Signals page ready for the next visitor
+        from .routers.ideas import warm_live
+
+        warm_live([r.symbol for r in rows if r.status in ("WAIT", "BUY", "TRIM")])
+    except Exception:
+        log.debug("Signals warm-up failed", exc_info=True)
     return n
 
 

@@ -197,6 +197,7 @@ def test_lab_replay_has_no_lookahead(monkeypatch):
     assert set(v) == set(ideas_lab.VARIANTS) and out["dates"] >= 7 and seen
     assert v["management"]["ideas"] == v["baseline"]["ideas"]  # management changes the follow-up, not the selection
     assert v["all_ai"]["ideas"] == v["mgmt_filters"]["ideas"]  # no model given: the minimum can't filter
+    assert out["per_day"] == 15 and v["best"]["ideas"] <= min(v["all_ai"]["ideas"], 15 * out["dates"])  # 150 open ≈ 15 a day
     for x in v.values():
         assert x["closed"] <= x["ideas"] and (x["win_rate"] is None or 0 <= x["win_rate"] <= 100)
 
@@ -242,3 +243,43 @@ def test_rules_and_lab_endpoints_are_admin_only(client, register, monkeypatch):
         with SessionLocal() as db:
             app_settings.put(db, "ideas_rules", {})
             app_settings.put(db, "ideas_lab", {})
+
+
+# ------------------------------------------------------------------ best N ideas
+
+def test_keep_best_limits_open_ideas(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app import ideas_service, vnicorn_service
+    from app.db import Base
+    from app.models import PaperTrade
+
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(eng)
+    monkeypatch.setattr(vnicorn_service, "load", lambda _db: {"trusted": {"long": True, "short": False}})
+    with sessionmaker(eng)() as db:
+        u = User(email="best@test.ro", password_hash="x", name="B")
+        db.add(u)
+        mk = lambda sym, score, status="WAIT", day=date(2026, 12, 18), tf="SWING": TradeIdea(  # noqa: E731
+            batch_date=day, symbol=sym, timeframe=tf, side="long", entry=10, stop=9, trim=11.5, target=13, rr=3, weight=5,
+            score=score, status=status)
+        waiting = [mk(f"W{k}", 40 + k) for k in range(10)]  # W9 has the best rules score
+        running = [mk("R1", 10, "BUY"), mk("R2", 10, "TRIM")]
+        old = mk("OLD", 49.5, day=date(2026, 12, 8))  # as good as W9 but has waited 10 days
+        db.add_all([*waiting, *running, old])
+        db.commit()
+        db.add(PaperTrade(user_id=u.id, idea_id=waiting[0].id, symbol="W0", side="long", entry_date=date(2026, 12, 18), entry=10, stop=9, target=13))
+        for k, p in ((6, 0.95), (7, 0.10), (8, 0.10)):  # vnicornAI loves W6, not W7 / W8
+            db.add(AIPick(idea_id=waiting[k].id, prob=p, ev=0, stop=9, trim=11.5, target=13, rr=3, pick=False))
+        db.commit()
+        new = waiting[5:]
+        kept_new = ideas_service.keep_best(db, new, {"max_ideas": 6})
+        left = sorted(s for (s,) in db.query(TradeIdea.symbol).filter(TradeIdea.status == "WAIT").all())
+        # 6 - 2 running = 4 slots: W0 (someone follows it) + the 3 best of the rest
+        assert len(left) == 4 and "W0" in left and "W9" in left and "OLD" not in left
+        assert "W6" in left and "W7" not in left  # the trusted model's favourite passes one with a better rules score
+        assert db.query(TradeIdea).filter(TradeIdea.status.in_(("BUY", "TRIM"))).count() == 2  # running trades stay
+        assert {x.symbol for x in kept_new} <= set(left) and ideas_service.last_cut["removed"] == 7
+        assert db.query(AIPick).count() == 2  # the removed W7's rating went with it
+        assert ideas_service.keep_best(db, [], {"max_ideas": 0}) == []  # 0 = no limit

@@ -146,6 +146,7 @@ class RulesPatch(BaseModel):
     min_stop_atr: float | None = Field(None, ge=0, le=4)
     ai_min_prob: float | None = Field(None, ge=0, le=0.8)
     news: bool | None = None
+    max_ideas: int | None = Field(None, ge=0, le=2000)
 
 
 def _rules_out(db: Session) -> dict:
@@ -153,7 +154,7 @@ def _rules_out(db: Session) -> dict:
 
     from .. import ideas_service, news_tone_service
 
-    return {"rules": ideas_service.rules(db), "defaults": RULES_DEFAULT, "gate": ideas_service.last_gate,
+    return {"rules": ideas_service.rules(db), "defaults": RULES_DEFAULT, "gate": ideas_service.last_gate, "cut": ideas_service.last_cut,
             "news_reader": news_tone_service.reader_used or news_tone_service.expected_reader()}
 
 

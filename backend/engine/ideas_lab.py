@@ -26,7 +26,9 @@ VARIANTS = {
     "filters": "+ Quality filters",
     "mgmt_filters": "Management + filters",
     "all_ai": "All + vnicornAI minimum",
+    "best": "Best ideas only (all rules)",
 }
+LIFETIME = 10  # sessions a new idea stays in Signals on average: a daily batch gets max_ideas / LIFETIME slots
 
 
 def _cut(df: pd.DataFrame, day: pd.Timestamp) -> pd.DataFrame:
@@ -66,6 +68,7 @@ def replay(histories: dict[str, pd.DataFrame], bench: pd.DataFrame | None, start
     ai_seen = ai_dropped = 0
     trusted = (ai_bundle or {}).get("trusted") or {}
     min_prob = float(rules.get("ai_min_prob") or 0)
+    per_day = max(1, int(rules.get("max_ideas") or 0) // LIFETIME) if rules.get("max_ideas") else None
     for n, day in enumerate(days, 1):
         if progress:
             progress(f"Replaying {day.date()} ({n}/{len(days)})")
@@ -93,17 +96,28 @@ def replay(histories: dict[str, pd.DataFrame], bench: pd.DataFrame | None, start
         for i in base:
             res["baseline"].append(follow(i, False))
             res["management"].append(follow(i, True))
+        passed: list[tuple[ig.Idea, dict, float | None]] = []
         for i in filtered:
             res["filters"].append(follow(i, False))
             mf = follow(i, True)
             res["mgmt_filters"].append(mf)
-            keep = True
-            if ai_bundle and min_prob and trusted.get(i.side):
-                keep = _ai_keeps(ai_bundle, cut[i.symbol], b, i, min_prob)
+            p = _ai_prob(ai_bundle, cut[i.symbol], b, i) if ai_bundle and trusted.get(i.side) else None
+            keep = p is None or not min_prob or p >= min_prob
+            if p is not None and min_prob:
                 ai_seen += 1
                 ai_dropped += 0 if keep else 1
             if keep:
                 res["all_ai"].append(mf)
+                passed.append((i, mf, p))
+        # the live "best N" limit: the day's top ideas by rules score, with vnicornAI's chance where it is trusted
+        rule_pct = _pct([i.score + i.rr * 5 for i, _, _ in passed])
+        ai_vals = [p for _, _, p in passed if p is not None]
+        q = []
+        for (i, mf, p), rp in zip(passed, rule_pct):
+            ap = (sum(v <= p for v in ai_vals) / len(ai_vals)) if p is not None else None
+            q.append((rp if ap is None else 0.5 * rp + 0.5 * ap, mf))
+        q.sort(key=lambda t: -t[0])
+        res["best"] += [mf for _, mf in (q[:per_day] if per_day else q)]
     out = {k: {"label": VARIANTS[k], **_stats(v)} for k, v in res.items()}
     base_n = out["baseline"]["ideas"] or 1
     for k in out:
@@ -112,11 +126,19 @@ def replay(histories: dict[str, pd.DataFrame], bench: pd.DataFrame | None, start
             "end": str(days[-1].date()) if days else None, "stocks": len(histories), "every": every,
             "ai": {"model": bool(ai_bundle), "trusted": [s for s, v in trusted.items() if v], "rated": ai_seen,
                    "dropped": ai_dropped, "min_prob": min_prob},
-            "rules": rules}
+            "per_day": per_day, "rules": rules}
 
 
-def _ai_keeps(bundle: dict, df: pd.DataFrame, bench: pd.DataFrame | None, idea: ig.Idea, min_prob: float) -> bool:
-    """Same test as the live gate: vnicornAI's best plan for the setup (the idea's own plan among the candidates)."""
+def _pct(vals: list[float]) -> list[float]:
+    order = sorted(range(len(vals)), key=lambda k: vals[k])
+    out = [0.0] * len(vals)
+    for rank, k in enumerate(order, 1):
+        out[k] = rank / len(vals)
+    return out
+
+
+def _ai_prob(bundle: dict, df: pd.DataFrame, bench: pd.DataFrame | None, idea: ig.Idea) -> float | None:
+    """Same rating as the live gate: vnicornAI's best plan for the setup (the idea's own plan among the candidates)."""
     from . import vnicorn_ai as ai
 
     try:
@@ -126,5 +148,5 @@ def _ai_keeps(bundle: dict, df: pd.DataFrame, bench: pd.DataFrame | None, idea: 
         extra = [(risk / a, abs(idea.target - idea.entry) / risk)] if a > 0 and risk > 0 else []
         plan = ai.best_plan(bundle, df, bench, idea.side, extra, f)
     except Exception:
-        return True
-    return plan is None or plan["prob"] >= min_prob
+        return None
+    return plan["prob"] if plan else None

@@ -3,8 +3,9 @@
 import { useEffect, useState } from "react";
 import { api, clearApiCache, post, put } from "@/lib/api";
 
-type Rules = { manage: boolean; market_filter: boolean; earnings_days: number; min_stop_atr: number; ai_min_prob: number; news: boolean };
-type RulesResp = { rules: Rules; defaults: Rules; gate: { active?: boolean; dropped?: number; min_prob?: number; sides?: string[] }; news_reader: string };
+type Rules = { manage: boolean; market_filter: boolean; earnings_days: number; min_stop_atr: number; ai_min_prob: number; news: boolean; max_ideas: number };
+type RulesResp = { rules: Rules; defaults: Rules; gate: { active?: boolean; dropped?: number; min_prob?: number; sides?: string[] };
+  cut?: { active?: boolean; kept?: number; removed?: number; entered?: number; max?: number }; news_reader: string };
 type Variant = {
   label: string; ideas: number; entered: number; closed: number; win_rate: number | null; avg_r: number | null; total_r: number | null;
   breakeven: number; kept_pct: number; by_setup: Record<string, { closed: number; win_rate: number; avg_r: number }>;
@@ -12,7 +13,7 @@ type Variant = {
 type Lab = {
   running: boolean; interrupted: boolean; stage?: string; started_at?: string; finished_at?: string | null; error?: string | null;
   result?: {
-    variants: Record<string, Variant>; dates: number; start: string | null; end: string | null; stocks: number; every: number; years_of_data?: number;
+    variants: Record<string, Variant>; dates: number; per_day?: number | null; start: string | null; end: string | null; stocks: number; every: number; years_of_data?: number;
     ai: { model: boolean; trusted: string[]; rated: number; dropped: number; min_prob: number };
   } | null;
 };
@@ -89,6 +90,11 @@ export default function IdeasLab() {
               </span>
             </label>
           ))}
+          <label className="flex items-center justify-between gap-2 rounded-lg bg-panel-2/50 p-2 text-sm md:col-span-2">
+            <span>Ideas in Signals<span className="block text-[11px] text-muted">only the best ones stay open: running trades count too, waiting ideas compete for the rest (0 = no limit)</span></span>
+            <input type="number" min={0} max={2000} step={10} value={r.max_ideas} onChange={(e) => save({ max_ideas: Number(e.target.value) })}
+              className="w-20 rounded border border-line bg-panel px-2 py-1 text-right" />
+          </label>
           <label className="flex items-center justify-between gap-2 rounded-lg bg-panel-2/50 p-2 text-sm">
             <span>Skip stocks reporting within<span className="block text-[11px] text-muted">days (0 = off)</span></span>
             <input type="number" min={0} max={30} value={r.earnings_days} onChange={(e) => save({ earnings_days: Number(e.target.value) })}
@@ -114,6 +120,8 @@ export default function IdeasLab() {
           {rules.gate?.active
             ? `vnicornAI minimum active on ${rules.gate.sides?.join(" and ")}: dropped ${rules.gate.dropped ?? 0} ideas in the last batch.`
             : "vnicornAI minimum not filtering (off, or the model isn't trusted yet)."}
+          {rules.cut?.active && rules.cut.kept !== undefined &&
+            ` Last batch: kept the best ${rules.cut.kept} waiting ideas (+${rules.cut.entered ?? 0} running trades), removed ${rules.cut.removed ?? 0}.`}
         </p>
       )}
 
@@ -161,6 +169,7 @@ export default function IdeasLab() {
             {res.ai.model
               ? `vnicornAI (a lab model trained only on prices before ${res.start}) ${res.ai.trusted.length ? `was trusted on ${res.ai.trusted.join(" and ")}, rated ${res.ai.rated} ideas and dropped ${res.ai.dropped}` : "wasn't trusted, so it filtered nothing"}.`
               : "No vnicornAI model in this run (minimum off or not enough history), so the last row equals Management + filters."}{" "}
+            {res.per_day ? `“Best ideas only” keeps the top ${res.per_day} a day (about ${r?.max_ideas ?? res.per_day * 10} open at a time). ` : ""}
             Win rate alone isn&apos;t the goal: keep a rule when the average R stays positive too. News can&apos;t be replayed (no free headline history);
             its record builds up live under the NEWS setup in Signals. Earnings dates aren&apos;t replayed either.
           </p>

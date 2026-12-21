@@ -36,7 +36,8 @@ MIN_RR = 2.0
 #   ai_min_prob    vnicornAI's minimum chance for a rules idea, applied only on a side where the model beats the baseline
 #   news           vnicornAI news tone: no long against strongly negative news (no short against positive), catalysts
 #                  rank higher, and NEWS ideas when strong news is confirmed by price and volume
-RULES_DEFAULT = {"manage": True, "market_filter": True, "earnings_days": 7, "min_stop_atr": 1.5, "ai_min_prob": 0.40, "news": True}
+RULES_DEFAULT = {"manage": True, "market_filter": True, "earnings_days": 7, "min_stop_atr": 1.5, "ai_min_prob": 0.40, "news": True,
+                 "max_ideas": 150}  # max_ideas: open ideas kept in Signals (the best ones; 0 = no limit)
 RULES_OFF = {"manage": False, "market_filter": False, "earnings_days": 0, "min_stop_atr": 0.0, "ai_min_prob": 0.0, "news": False}
 STRONG_TONE = 2  # |tone| from 2 (on -3..+3) counts as strong news
 

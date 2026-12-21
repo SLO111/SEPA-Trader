@@ -34,7 +34,19 @@ def _live(symbol: str) -> dict:
             return {"structure": None, "stage": None}
         return {"structure": structure.label(structure.analyze(df.iloc[-300:]).state), "stage": stages.stage_now(df)}
 
-    return market_data._fast(f"ideas-live:{symbol}", 600, build)
+    return market_data._fast(f"ideas-live:{symbol}", LIVE_TTL, build)
+
+
+LIVE_TTL = 3600  # structure and stage come from daily bars: an hour is fresh enough; warmed after each status refresh
+
+
+def warm_live(symbols: list[str]) -> None:
+    """Compute the Signals extras of the open ideas ahead of the first visitor (called after each status refresh)."""
+    for s in dict.fromkeys(symbols):
+        try:
+            _live(s)
+        except Exception:
+            continue
 
 
 def idea_out(r: TradeIdea, with_structure: bool = False) -> dict:
@@ -80,7 +92,8 @@ def ideas(view: Literal["open", "closed", "all"] = "open", user: User = Depends(
         q = q.where(TradeIdea.status.in_(OPEN))
     elif view == "closed":
         q = q.where(TradeIdea.status.notin_(OPEN))
-    rows = db.scalars(q.order_by(TradeIdea.batch_date.desc(), TradeIdea.score.desc()).limit(5000)).all()
+    # the track record views show the latest 1,000 closed ideas (the summary below still counts all of them)
+    rows = db.scalars(q.order_by(TradeIdea.batch_date.desc(), TradeIdea.score.desc()).limit(5000 if view == "open" else 1000)).all()
     lim = limits_for(user)
     rows = _plan_cut(rows, lim)
     from engine.ideas import MIN_RR_SIGNALS, rr_now, timing
@@ -92,7 +105,9 @@ def ideas(view: Literal["open", "closed", "all"] = "open", user: User = Depends(
         # a running idea whose reward left is under 1.5× the risk is no longer a good entry: it leaves Signals
         # (it is still followed in the background for the track record, and in Backtest for those who took it)
         rows = [r for r in rows if r.status == "WAIT" or (_rr(r) or 0) >= MIN_RR_SIGNALS]
-    allrows = db.scalars(select(TradeIdea)).all()
+    # the summary needs a few columns of every idea ever published: plain tuples, not full objects (much faster)
+    allrows = db.execute(select(TradeIdea.status, TradeIdea.timeframe, TradeIdea.side, TradeIdea.stop, TradeIdea.target,
+                                TradeIdea.rr, TradeIdea.current, TradeIdea.pnl_pct, TradeIdea.r_multiple)).all()
     from ..models import PaperTrade
 
     taken = set(db.scalars(select(PaperTrade.idea_id).where(PaperTrade.user_id == user.id)).all())
