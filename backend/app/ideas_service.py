@@ -686,14 +686,22 @@ def _final_close_bars() -> None:
         log.warning("Final close-bar refresh failed; using the stored prices", exc_info=True)
 
 
+batch_running = False  # the automatic daily batch is being built right now
+
+
 def tick(db: Session) -> None:
     """One pass of the background job (every 10 minutes). Skipped while an admin regeneration runs (memory)."""
     from . import regen_status
 
     if regen_status.running_here():
         return
+    global batch_running
     if due_for_ideas(db):
-        run_ideas(db)  # also publishes the daily summary
+        batch_running = True  # deploys wait for it (see /api/busy)
+        try:
+            run_ideas(db)  # also publishes the daily summary
+        finally:
+            batch_running = False
     refresh_statuses(db)
     build_feed(db)
     try:

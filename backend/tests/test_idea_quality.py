@@ -283,3 +283,20 @@ def test_keep_best_limits_open_ideas(monkeypatch):
         assert {x.symbol for x in kept_new} <= set(left) and ideas_service.last_cut["removed"] == 7
         assert db.query(AIPick).count() == 2  # the removed W7's rating went with it
         assert ideas_service.keep_best(db, [], {"max_ideas": 0}) == []  # 0 = no limit
+
+
+def test_busy_signal_for_deploys(client, monkeypatch):
+    from app import ideas_lab_service, ideas_service, regen_status
+
+    assert client.get("/api/busy").json() == {"busy": False, "jobs": []}
+    monkeypatch.setattr(ideas_service, "batch_running", True)
+    assert client.get("/api/busy").json()["jobs"] == ["daily-batch"]
+    monkeypatch.setattr(ideas_service, "batch_running", False)
+    ideas_lab_service._alive.set()
+    regen_status._alive.set()
+    try:
+        assert client.get("/api/busy").json() == {"busy": True, "jobs": ["regenerate", "ideas-lab"]}
+    finally:
+        ideas_lab_service._alive.clear()
+        regen_status._alive.clear()
+    assert client.get("/api/busy").json()["busy"] is False

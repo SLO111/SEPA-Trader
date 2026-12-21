@@ -14,3 +14,4 @@ backend/static/
 deploy/oracle/.env
 deploy/oracle/backups/
 deploy/oracle/*.log
+deploy/oracle/.deployed-rev

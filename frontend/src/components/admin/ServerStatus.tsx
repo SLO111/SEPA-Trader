@@ -125,7 +125,7 @@ export default function ServerStatus() {
       )}
       {r?.interrupted && (
         <p className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">
-          The last regeneration was interrupted at “{r.stage}” (the server restarted).
+          The last regeneration was interrupted at “{r.stage}”: the server restarted (usually a deploy of new code). Run it again.
         </p>
       )}
 

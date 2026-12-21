@@ -176,6 +176,17 @@ for r in (auth.router, watchlists.router, market.router, sepa.router, alerts.rou
     app.include_router(r)
 
 
+@app.get("/api/busy")
+def busy():
+    """Whether a long job runs right now (regeneration, Ideas lab, the daily batch). The Oracle deploy script waits
+    for it instead of restarting the server in the middle of the job."""
+    from . import ideas_lab_service, ideas_service, regen_status
+
+    jobs = [name for name, on in (("regenerate", regen_status.running_here()), ("ideas-lab", ideas_lab_service.running()),
+                                  ("daily-batch", ideas_service.batch_running)) if on]
+    return {"busy": bool(jobs), "jobs": jobs}
+
+
 @app.get("/api/health")
 def health():
     from engine.data.universe import SYMBOLS

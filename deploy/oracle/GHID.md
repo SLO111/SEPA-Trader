@@ -120,6 +120,8 @@ Pe un cont Free Tier nu ar trebui să se declanșeze niciodată.
 | Setări | `nano .env`, apoi `sudo docker compose up -d` |
 
 Actualizările automate rulează la 5 minute (`update.log`), backup-ul zilnic la 03:30 UTC (`backup.log`).
+O actualizare construiește imaginea nouă cât timp serverul vechi merge, apoi așteaptă să se termine un Regenerate,
+Ideas lab sau batch-ul zilnic (cel mult 3 ore) înainte să repornească serverul.
 
 ## Opțional — backup și în afara serverului (Oracle Object Storage, gratuit)
 

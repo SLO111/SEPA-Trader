@@ -117,8 +117,8 @@ function RegenerateSignals() {
       )}
       {!st?.running && st?.interrupted && (
         <p className="mt-2 text-xs text-amber-300">
-          The server restarted during the last regeneration (at “{st.stage}”), often because it ran low on memory. Try again, or lower
-          VNICORN_SAMPLES / VNICORN_TRAIN_STOCKS in Render.
+          The server restarted during the last regeneration (at “{st.stage}”): usually a deploy of new code, sometimes low memory.
+          Run it again. New deploys now wait until a regeneration finishes.
         </p>
       )}
       {!st?.running && !st?.interrupted && st?.finished_at && (
